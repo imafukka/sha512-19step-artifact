@@ -1,4 +1,5 @@
 """Compile the paper's Lean modules and report the axioms of every public theorem."""
+import argparse
 from pathlib import Path
 import os
 import re
@@ -7,15 +8,26 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
-MODULES = [('CarryDuality', 'SHA256.Swan.CarryDuality'), ('CheckMessages', 'Sha512Examples')]
+CARRY_MODULES = [
+    "CarryDuality", "FiberImage", "RowMean", "Layer", "CubeTail", "UniformCube", "TheoremFive",
+]
+MODULES = [(name, "SHA256.Swan." + name) for name in CARRY_MODULES]
+MODULES.append(("CheckMessages", "Sha512Examples"))
 ALLOWED = {"propext", "Classical.choice", "Quot.sound"}
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mathlib", type=Path, default=ROOT,
+                        help="Lake project containing the pinned Mathlib build")
+    args = parser.parse_args()
+    library_path = subprocess.check_output(
+        ["lake", "env", "printenv", "LEAN_PATH"], cwd=args.mathlib.resolve(), text=True
+    ).strip()
     with tempfile.TemporaryDirectory() as work:
         build = Path(work)
         shutil.copyfile(ROOT / "lean-toolchain", build / "lean-toolchain")
-        env = dict(os.environ, LEAN_PATH=str(build))
+        env = dict(os.environ, LEAN_PATH=os.pathsep.join([str(build), library_path]))
         names = []
         for module, namespace in MODULES:
             source = ROOT / (module + ".lean")
