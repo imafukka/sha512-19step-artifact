@@ -1163,31 +1163,6 @@ def ch64 (e f g : BitVec 64) : BitVec 64 := (e &&& f) ^^^ ((~~~e) &&& g)
 def maj64 (a b c : BitVec 64) : BitVec 64 := (a &&& b) ^^^ (a &&& c) ^^^ (b &&& c)
 def q0_64 (x : BitVec 64) : BitVec 64 := smallSigma0_64 x - x
 
-/-- Bandwidth-8 Prefix Determinism for SHA-512 q0_64:
-    Any two roots of q0_64 x = y sharing their low 8 bits are IDENTICAL! -/
-theorem q0_64_injective_on_lowByte (x y : BitVec 64)
-    (hq : q0_64 x = q0_64 y)
-    (hlo : x &&& 0xff#64 = y &&& 0xff#64) : x = y := by
-  simp only [q0_64, smallSigma0_64, ror64] at hq
-  bv_decide
-
-/-- Sharp Universal Fiber Cap for SHA-512 q0_64: EVERY target y : BitVec 64 has at most 256 preimages! -/
-theorem q0_64_fiber_length_le_256 (xs : List (BitVec 64)) (v : BitVec 64)
-    (hnd : xs.Nodup) (hmem : ∀ x ∈ xs, q0_64 x = v) : xs.length ≤ 256 := by
-  have hmap_nd : (xs.map (fun x => (x.setWidth 8).toNat)).Nodup := by
-    apply List.pairwise_map.mpr
-    apply hnd.imp_of_mem
-    intro x y hx hy hxy heq
-    apply hxy
-    apply q0_64_injective_on_lowByte x y ((hmem x hx).trans (hmem y hy).symm)
-    have h8 : x.setWidth 8 = y.setWidth 8 := BitVec.eq_of_toNat_eq heq
-    bv_decide
-  have hsub : xs.map (fun x => (x.setWidth 8).toNat) ⊆ List.range 256 := by
-    intro k hk
-    obtain ⟨x, _, rfl⟩ := List.mem_map.mp hk
-    exact List.mem_range.mpr (x.setWidth 8).isLt
-  simpa only [List.length_map, List.length_range] using hmap_nd.length_le_of_subset hsub
-
 private theorem smallSigma0_64_getLsbD_lt56 (x : BitVec 64) (i : Nat) (hi : i < 56) :
     (smallSigma0_64 x).getLsbD i =
       (x.getLsbD (i + 1) ^^ x.getLsbD (i + 7) ^^ x.getLsbD (i + 8)) := by
@@ -1216,6 +1191,56 @@ theorem q0_64_step_exact (x y : BitVec 64) (hq : q0_64 x = y) (i : Nat) (hi : i 
   rw [BitVec.getLsbD_add hi64, smallSigma0_64_getLsbD_lt56 x i hi] at hb
   cases h1 : x.getLsbD (i + 1) <;> cases h7 : x.getLsbD (i + 7) <;> cases h8 : x.getLsbD (i + 8) <;>
     cases hx : x.getLsbD i <;> cases hy : y.getLsbD i <;> cases hc : BitVec.carry i x y false <;> simp_all
+
+/-- Two solutions for the same target that agree on their low byte coincide. -/
+theorem q0_64_injective_on_lowByte (x y : BitVec 64)
+    (hq : q0_64 x = q0_64 y)
+    (hlo : x &&& 0xff#64 = y &&& 0xff#64) : x = y := by
+  have low : ∀ i, i < 8 → x.getLsbD i = y.getLsbD i := by
+    intro i hi
+    have hm : (0xff#64).getLsbD i = true := by
+      change ((BitVec.allOnes 8).setWidth 64).getLsbD i = true
+      simp only [BitVec.getLsbD_setWidth, BitVec.getLsbD_allOnes, hi, show i < 64 by omega, decide_true, Bool.true_and]
+    simpa [hm] using congrArg (fun z : BitVec 64 => z.getLsbD i) hlo
+  apply BitVec.eq_of_getLsbD_eq
+  intro k
+  induction k using Nat.strongRecOn with
+  | ind k ih =>
+    intro hk
+    by_cases small : k < 8
+    · exact low k small
+    · let i := k - 8
+      have hk8 : i + 8 = k := by dsimp [i]; omega
+      have hi : i < 56 := by omega
+      have bits (j : Nat) (hj : j < k) := ih j hj (by omega)
+      have carries (j : Nat) (hj : j ≤ i) :
+          BitVec.carry j x (q0_64 y) false = BitVec.carry j y (q0_64 y) false := by
+        induction j with
+        | zero => simp
+        | succ j ind =>
+          simp only [BitVec.carry_succ, bits j (by omega), ind (by omega)]
+      rw [← hk8, q0_64_step_exact x _ hq i hi, q0_64_step_exact y _ rfl i hi,
+        bits (i + 1) (by omega), bits (i + 7) (by omega), bits i (by omega),
+        carries i (Nat.le_refl i)]
+
+/-- A duplicate-free list of solutions for one target has length at most 256. -/
+theorem q0_64_fiber_length_le_256 (xs : List (BitVec 64)) (v : BitVec 64)
+    (hnd : xs.Nodup) (hmem : ∀ x ∈ xs, q0_64 x = v) : xs.length ≤ 256 := by
+  have hmap_nd : (xs.map (fun x => (x.setWidth 8).toNat)).Nodup := by
+    apply List.pairwise_map.mpr
+    apply hnd.imp_of_mem
+    intro x y hx hy hxy heq
+    apply hxy
+    apply q0_64_injective_on_lowByte x y ((hmem x hx).trans (hmem y hy).symm)
+    have h8 : x.setWidth 8 = y.setWidth 8 := BitVec.eq_of_toNat_eq heq
+    change x &&& (BitVec.allOnes 8).setWidth (56+8) =
+      y &&& (BitVec.allOnes 8).setWidth (56+8)
+    rw [BitVec.and_setWidth_allOnes 56 8 x, BitVec.and_setWidth_allOnes 56 8 y, h8]
+  have hsub : xs.map (fun x => (x.setWidth 8).toNat) ⊆ List.range 256 := by
+    intro k hk
+    obtain ⟨x, _, rfl⟩ := List.mem_map.mp hk
+    exact List.mem_range.mpr (x.setWidth 8).isLt
+  simpa only [List.length_map, List.length_range] using hmap_nd.length_le_of_subset hsub
 
 /-- Exactness of the Bandwidth-DFS Frontier Step for s0_64(x + δ) - s0_64(x) = t:
     For any (c, d) solving smallSigma0_64 c ^^^ d = smallSigma0_64 δ ^^^ t,
@@ -1266,8 +1291,7 @@ theorem sha512_ker_5555 :
     bigSigma0_64 0x5555555555555555#64 = bigSigma1_64 0x5555555555555555#64 ∧
     smallSigma0_64 (0x5400000000000000#64 + 0x5555555555555555#64) -
       smallSigma0_64 0x5400000000000000#64 = 0x5555555555555555#64 := by
-  unfold bigSigma0_64 bigSigma1_64 smallSigma0_64 ror64
-  bv_decide
+  decide
 
 /-- Proven 24-Round Algebraic Ceiling of DecoupleA5 for ARBITRARY word width n : Nat!
     At the lowest set bit k = ctz(D_A5) of any nonzero D_A5, carry into bit k is 0,
@@ -1359,7 +1383,18 @@ theorem sha512_dual_mode_masks (a3 a4 a5 a6 : BitVec 64) :
     (maj64 a6 a5 a4 = a5 ↔ ((a4 ^^^ a5) &&& (a6 ^^^ a5)) = 0#64) ∧
     (maj64 a6 a5 a4 = a4 ↔ ((a4 ^^^ a5) &&& (~~~(a6 ^^^ a5))) = 0#64) := by
   unfold maj64 ch64
-  bv_decide
+  simp only [BitVec.eq_of_getLsbD_eq_iff, BitVec.getLsbD_xor, BitVec.getLsbD_and,
+    BitVec.getLsbD_not, BitVec.getLsbD_zero]
+  have ones (i : Nat) (hi : i < 64) : (0xffffffffffffffff#64).getLsbD i = true := by
+    change (BitVec.allOnes 64).getLsbD i = true
+    rw [BitVec.getLsbD_allOnes]
+    simp [hi]
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  all_goals first | constructor <;> intro hyp i hi <;> specialize hyp i hi | intro i hi
+  all_goals
+    simp only [ones i hi, hi, decide_true, Bool.true_and] at *
+    cases h3 : a3.getLsbD i <;> cases h4 : a4.getLsbD i <;>
+      cases h5 : a5.getLsbD i <;> cases h6 : a6.getLsbD i <;> simp_all
 
 /-- Exact Bit-Window Soundness of the Bandwidth-8 2^64 DP Automaton (SHA-512 22R-24R SFS):
     For any i < 56, s0_64(b - x)_i depends ONLY on bits x[i..i+8], b[i..i+8], and borrow bit br_i! -/
